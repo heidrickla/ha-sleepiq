@@ -14,8 +14,8 @@ Mode.SOOTHE is the app's Smooth. The enum order matches the app's row (Off,
 Smooth, Revitalize, Wave), so SOOTHE=1 is Smooth; the translations use the
 app's wording.
 
-README.md carries the rest: the hardware measurements, the timer expiry
-behaviour and the open Full Body write.
+docs/massage-behavior.md carries the evidence: the hardware measurements, the
+timer expiry behaviour and the open Full Body write.
 """
 
 from __future__ import annotations
@@ -34,9 +34,8 @@ _SIDE_KEY = {Side.LEFT: "leftSide", Side.RIGHT: "rightSide"}
 
 MASSAGE_ENDPOINT = "foundation/massage"
 
-# Timer is in minutes. 60 is the maximum the vendor app and the physical remotes
-# offer, which corroborates the countdown reading: a capture of a running
-# massage reported massageTimer 57, i.e. 57 minutes left of a 60 minute run.
+# Timer is in minutes, a countdown that runs down from its starting value; 60
+# is the longest run the bed offers.
 MASSAGE_TIMER_MIN = 0
 MASSAGE_TIMER_MAX = 60
 
@@ -52,9 +51,9 @@ def _coerce[_EnumT: (Speed, Mode)](
 ) -> _EnumT:
     """Convert an API integer to an enum member, tolerating junk.
 
-    The bed has been observed returning values outside the documented range;
-    an unknown speed should degrade to OFF rather than raise and break the
-    whole coordinator refresh.
+    The bed can return values outside the documented range; an unknown speed
+    degrades to OFF rather than raising and breaking the whole coordinator
+    refresh.
     """
     try:
         return enum_cls(int(raw))
@@ -95,7 +94,7 @@ class SleepIQMassage:
         self.mode: Mode = Mode.OFF
         self.timer: int = 0
         # Raw per-side block from the last GET, surfaced as entity attributes so
-        # the full field set can be observed while the vendor app drives the bed.
+        # the full field set can be inspected while the bed is driven elsewhere.
         self.raw: dict[str, Any] = {}
 
     def apply(self, payload: dict[str, Any]) -> None:
@@ -111,16 +110,14 @@ class SleepIQMassage:
             self.timer = 0
 
     async def _put(self, data: dict[str, Any]) -> None:
-        """Send one partial update, the way the vendor app does.
+        """Send one partial update: only the fields being changed, plus the side.
 
         `set_foundation_massage()` always sends all five fields, including
-        `massageWaveMode`. The app never sends that field and only ever sends
-        partial payloads - `{"headMassageMotor": 3, "side": "R"}`, and so on.
-        A full-payload mode write read back mode 0 and timer 0; the hardware
-        was not watched during that write. The same timer logic works on a
-        speed write.
+        `massageWaveMode`, which reads back as mode 0 and timer 0. A partial
+        payload such as `{"headMassageMotor": 3, "side": "R"}` avoids that.
+        See docs/massage-behavior.md.
 
-        Note the read side returns `waveMode`, not `massageWaveMode`.
+        The read side returns `waveMode`, not `massageWaveMode`.
         """
         await self._api.put(
             f"bed/{self.bed_id}/foundation/adjustment", {**data, "side": self.side}
@@ -128,11 +125,9 @@ class SleepIQMassage:
 
     async def set_mode(self, mode: Mode) -> None:
         """Set the wave mode. Any non-OFF mode cancels the motor speeds."""
-        # Send waveMode by itself. The app's massage screen gives Full Body its
-        # own Start Timer, separate from the Foot/Head one, so massageTimer here
-        # probably arms the wrong timer and leaves the pattern with none, which
-        # matches the observed behaviour of it running briefly then stopping.
-        # No timer is sent, so none is set locally either.
+        # Send waveMode by itself; massageTimer is the Foot/Head timer and is
+        # not sent with a pattern. No timer is sent, so none is set locally
+        # either. See docs/massage-behavior.md for the open Full Body write.
         await self._put({"waveMode": int(mode)})
         self.mode = mode
         if mode != Mode.OFF:

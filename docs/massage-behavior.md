@@ -33,6 +33,10 @@ An idle timer clears itself. Left was set to 7 and read back 7, then fell to 0 w
 
 So: set the timer, then start the massage promptly. Setting a timer and walking away leaves nothing armed.
 
+The maximum of 60 minutes is what the vendor app and the physical remotes offer. It corroborates the countdown reading: a capture of a running massage reported `massageTimer` 57, which is 57 minutes left of a 60 minute run.
+
+Why a pattern write carries no `massageTimer`: the app's massage screen gives Full Body its own Start Timer, separate from the Foot/Head one, so `massageTimer` sent with a pattern probably arms the wrong timer and leaves the pattern with none, which matches the observed behavior of it running briefly then stopping.
+
 ### The full-body patterns cannot be set from Home Assistant
 
 Foot and head speed control works. The Full Body patterns, Smooth, Revitalize and Wave, can be read but not written.

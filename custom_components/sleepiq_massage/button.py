@@ -13,7 +13,12 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import SleepIQConfigEntry
-from .entity import SleepIQEntity, async_add_beds, async_write_to_bed
+from .entity import (
+    SleepIQEntity,
+    async_add_beds,
+    async_require_administrator,
+    async_write_to_bed,
+)
 
 # Both buttons write to the bed; the cloud API is happiest with one request in
 # flight per account.
@@ -25,6 +30,9 @@ class SleepIQButtonEntityDescription(ButtonEntityDescription):
     """Class to describe a Button entity."""
 
     press_action: Callable[[SleepIQBed], Coroutine[Any, Any, None]]
+    # Setting the bed up rather than operating it: refused to a signed-in user
+    # who is not an administrator.
+    admin_only: bool = False
 
 
 ENTITY_DESCRIPTIONS = [
@@ -34,6 +42,7 @@ ENTITY_DESCRIPTIONS = [
         # Re-baselining the pressure sensors sets the bed up rather than
         # operating it.
         entity_category=EntityCategory.CONFIG,
+        admin_only=True,
         press_action=lambda client: client.calibrate(),
     ),
     SleepIQButtonEntityDescription(
@@ -74,6 +83,8 @@ class SleepNumberButton(SleepIQEntity, ButtonEntity):
     @override
     async def async_press(self) -> None:
         """Press the button."""
+        if self.entity_description.admin_only:
+            await async_require_administrator(self.hass, self._context, self.entity_id)
         await async_write_to_bed(
             self.entity_description.press_action(self.bed), "write_failed"
         )

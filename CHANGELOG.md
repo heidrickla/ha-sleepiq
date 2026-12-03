@@ -2,6 +2,13 @@
 
 Newest first, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.5] - 2026-12-03
+
+### Changed
+
+- Pressing Calibrate needs an administrator. It re-baselines the bed's pressure sensors, which sets the bed up rather than operating it, so a signed-in user who is not an administrator is refused; an automation or script presses it as before. Stopping the pump and every other control stay open to everyone.
+- The code comments in `massage.py` no longer carry capture evidence; the 60 minute timer reading and the reason a pattern write sends no timer are in `docs/massage-behavior.md`.
+
 ## [0.2.4] - 2026-12-03
 
 ### Changed

@@ -12,8 +12,13 @@ from asyncsleepiq.exceptions import (
 )
 from asyncsleepiq.sleeper import SleepIQSleeper
 
-from homeassistant.core import callback
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
@@ -84,6 +89,24 @@ async def async_write_to_bed(
             translation_key=translation_key,
             translation_placeholders={"error": library_error_text(err)},
         ) from None
+
+
+async def async_require_administrator(
+    hass: HomeAssistant, context: Context | None, entity_id: str | None
+) -> None:
+    """Refuse a signed-in user who is not an administrator.
+
+    Setting the bed up, as opposed to operating it, is administrator work. A
+    call with no user (an automation or a script) passes, as a service call
+    without one does.
+    """
+    if context is None or context.user_id is None:
+        return
+    user = await hass.auth.async_get_user(context.user_id)
+    if user is None:
+        raise UnknownUser(context=context)
+    if not user.is_admin:
+        raise Unauthorized(context=context, entity_id=entity_id)
 
 
 @callback

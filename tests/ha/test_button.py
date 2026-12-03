@@ -3,8 +3,8 @@
 from asyncsleepiq.exceptions import SleepIQAPIException, SleepIQLoginException
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_FRIENDLY_NAME, EntityCategory
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import entity_registry as er
 import pytest
 
@@ -57,6 +57,43 @@ async def test_pressing_a_button_reaches_the_bed(
     mock_bed.calibrate.assert_awaited_once()
 
     await _press(hass, STOP_PUMP)
+    mock_bed.stop_pump.assert_awaited_once()
+
+
+async def test_only_an_administrator_calibrates(
+    hass: HomeAssistant, mock_asyncsleepiq, mock_bed
+) -> None:
+    """Calibrating re-baselines the bed's sensors: setup work. The owner and an
+    automation may press it; a member of system-users is refused and nothing
+    reaches the bed. Stopping the pump stays open to everyone."""
+    await setup_platform(hass, [BUTTON_DOMAIN])
+    owner = await hass.auth.async_create_user("Owner")
+    member = await hass.auth.async_create_user("Household", group_ids=["system-users"])
+    assert owner.is_admin
+    assert not member.is_admin
+
+    async def press(entity_id: str, user_id: str | None) -> None:
+        await hass.services.async_call(
+            BUTTON_DOMAIN,
+            SERVICE_PRESS,
+            {ATTR_ENTITY_ID: entity_id},
+            blocking=True,
+            context=Context(user_id=user_id),
+        )
+
+    with pytest.raises(Unauthorized):
+        await press(CALIBRATE, member.id)
+    mock_bed.calibrate.assert_not_awaited()
+
+    with pytest.raises(UnknownUser):
+        await press(CALIBRATE, "no-such-user")
+    mock_bed.calibrate.assert_not_awaited()
+
+    await press(CALIBRATE, owner.id)
+    await press(CALIBRATE, None)
+    assert mock_bed.calibrate.await_count == 2
+
+    await press(STOP_PUMP, member.id)
     mock_bed.stop_pump.assert_awaited_once()
 
 

@@ -169,7 +169,7 @@ Per bed, from core:
 | `{bed} {Left/Right} foundation preset` | `select` | Favorite, Read, Watch TV, Flat, Zero G, Snore |
 | `{bed} Light {n}` | `light` | Under-bed light or night stand outlet |
 | `{bed} Pause mode` | `switch` | Privacy mode: stops the bed reporting sleep data |
-| `{bed} Calibrate` | `button` | Re-baseline the pressure sensors. Filed under Configuration on the device page, because it sets the bed up rather than operating it |
+| `{bed} Calibrate` | `button` | Re-baseline the pressure sensors. Filed under Configuration on the device page, because it sets the bed up rather than operating it. Only an administrator can press it |
 | `{bed} Stop pump` | `button` | Stop a firmness adjustment in progress |
 
 A foundation that reports no side names its positions and its preset without one: `{bed} Head position`, `{bed} Foundation preset`.
