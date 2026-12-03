@@ -13,3 +13,9 @@ Thumbs.db
 .DS_Store
 CONTRIBUTING.md
 settings.local.json
+
+AGENTS.md
+CLAUDE.md
+.cursorrules
+.claude/
+docs/local/

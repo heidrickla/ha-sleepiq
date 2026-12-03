@@ -2,6 +2,15 @@
 
 Newest first, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.4] - 2026-12-03
+
+### Changed
+
+- The README leads with the requirements, the install buttons and a working automation, and links the measurements and the full-body pattern details in `docs/massage-behavior.md` and the validator and resync notes in `docs/development.md`.
+- The setup screenshot is retaken from Home Assistant 2026.11 in the dark theme.
+- `.gitignore` lists `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `docs/local/`.
+- No integration code changed.
+
 ## [0.2.3] - 2026-10-30
 
 ### Changed
