@@ -4,6 +4,8 @@ See the [quickstart](../README.md) to install and sign in.
 
 ## Sign-in fields
 
+![The SleepIQ account sign-in form in Home Assistant](images/setup.png)
+
 | Field | Required | What to enter |
 | --- | --- | --- |
 | Username | yes | The email address you sign in to the SleepIQ app with. One entry covers every bed on the account. |

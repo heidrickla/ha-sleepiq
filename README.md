@@ -2,7 +2,9 @@
 
 Connect a Sleep Number bed to Home Assistant and control each side's massage pattern, head and foot motor speeds, and timer alongside the bed's firmness, positions, presets and sleep data.
 
-![The SleepIQ (with massage) setup screen asking for the account login](docs/images/setup.png)
+![The SleepIQ device page showing an example bed’s firmness, massage, warming and position controls](docs/images/device.png)
+
+The example bed uses test data.
 
 ## Install
 
