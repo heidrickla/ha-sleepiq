@@ -10,6 +10,7 @@ core's own foot warmer and core climate selects - are migrated to side-keyed
 ones.
 """
 
+import logging
 from unittest.mock import MagicMock, patch
 
 from asyncsleepiq.exceptions import (
@@ -18,7 +19,7 @@ from asyncsleepiq.exceptions import (
     SleepIQTimeoutException,
 )
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
-from homeassistant.const import CONF_USERNAME, STATE_OFF, STATE_UNAVAILABLE
+from homeassistant.const import CONF_USERNAME, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     device_registry as dr,
@@ -172,18 +173,124 @@ async def test_an_api_error_while_polling_marks_entities_unavailable_then_recove
     assert hass.states.get(MODE_L).state == "off"
 
 
-async def test_a_timeout_while_polling_marks_entities_unavailable(
-    hass: HomeAssistant, mock_asyncsleepiq
-) -> None:
-    """A slow cloud is a failed update, not a reauth and not a traceback."""
-    await setup_platform(hass, ["select"])
-
-    mock_asyncsleepiq.get.side_effect = SleepIQTimeoutException("slow")
-    async_fire_time_changed(hass, utcnow() + UPDATE_INTERVAL)
+async def poll(hass: HomeAssistant, number: int) -> None:
+    """Run the scheduled poll that comes that many intervals after setup."""
+    async_fire_time_changed(hass, utcnow() + number * UPDATE_INTERVAL)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(MODE_L).state == STATE_UNAVAILABLE
+
+async def test_one_timed_out_poll_keeps_the_last_data(
+    hass: HomeAssistant,
+    mock_asyncsleepiq,
+    mock_bed: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A slow cloud is not an outage: the entities ride out a missed poll."""
+    await setup_platform(hass, ["select", "binary_sensor"])
+    answer_normally = mock_asyncsleepiq.get.side_effect
+
+    mock_asyncsleepiq.get.side_effect = SleepIQTimeoutException("slow")
+    await poll(hass, 1)
+    assert hass.states.get(MODE_L).state == STATE_OFF
+    assert hass.states.get(IN_BED_L).state == STATE_ON
+
+    mock_asyncsleepiq.get.side_effect = answer_normally
+    mock_bed.sleepers[0].in_bed = False
+    await poll(hass, 2)
+    assert hass.states.get(IN_BED_L).state == STATE_OFF
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_an_outage_marks_entities_unavailable_and_is_logged_once(
+    hass: HomeAssistant, mock_asyncsleepiq, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The third timeout in a row is an outage: one line then, one on recovery."""
+    caplog.set_level(logging.INFO)
+    await setup_platform(hass, ["select"])
+    answer_normally = mock_asyncsleepiq.get.side_effect
+
+    mock_asyncsleepiq.get.side_effect = SleepIQTimeoutException("slow")
+    seen = []
+    for number in range(1, 5):
+        await poll(hass, number)
+        seen.append(hass.states.get(MODE_L).state)
+    assert seen == [STATE_OFF, STATE_OFF, STATE_UNAVAILABLE, STATE_UNAVAILABLE]
+    assert caplog.text.count("Timed out fetching bed data from SleepIQ") == 1
+    assert "data recovered" not in caplog.text
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    mock_asyncsleepiq.get.side_effect = answer_normally
+    await poll(hass, 5)
+    assert hass.states.get(MODE_L).state == STATE_OFF
+    assert caplog.text.count("data recovered") == 1
+
+    # The good poll grants the tolerance again.
+    mock_asyncsleepiq.get.side_effect = SleepIQTimeoutException("slow")
+    await poll(hass, 6)
+    assert hass.states.get(MODE_L).state == STATE_OFF
+
+
+async def test_a_timeout_does_not_end_an_outage(
+    hass: HomeAssistant, mock_asyncsleepiq, caplog: pytest.LogCaptureFixture
+) -> None:
+    """After a refused poll, a timeout is more of the same, not a recovery."""
+    caplog.set_level(logging.INFO)
+    await setup_platform(hass, ["select"])
+
+    mock_asyncsleepiq.get.side_effect = SleepIQAPIException(503, "boom")
+    await poll(hass, 1)
+    mock_asyncsleepiq.get.side_effect = SleepIQTimeoutException("slow")
+    await poll(hass, 2)
+
+    assert hass.states.get(MODE_L).state == STATE_UNAVAILABLE
+    assert "data recovered" not in caplog.text
+
+
+async def test_a_timeout_does_not_hide_a_login_failure(
+    hass: HomeAssistant, mock_asyncsleepiq, mock_bed: MagicMock
+) -> None:
+    """A rejected password starts reauth even when a read beside it timed out."""
+    await setup_platform(hass, ["select"])
+
+    mock_asyncsleepiq.fetch_bed_statuses.side_effect = SleepIQTimeoutException("slow")
+    await poll(hass, 1)
+    assert hass.states.get(MODE_L).state == STATE_OFF
+
+    mock_bed.foundation.update_foundation_status.side_effect = SleepIQLoginException(
+        "Incorrect username or password"
+    )
+    await poll(hass, 2)
+    assert hass.states.get(MODE_L).state == STATE_UNAVAILABLE
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+
+
+async def test_a_timeout_on_the_first_poll_retries_the_setup(
+    hass: HomeAssistant, mock_asyncsleepiq
+) -> None:
+    """With no good data yet there is nothing to keep."""
+    mock_asyncsleepiq.fetch_bed_statuses.side_effect = SleepIQTimeoutException("slow")
+    entry = await setup_platform(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_the_slower_coordinators_ride_out_timeouts_too(
+    hass: HomeAssistant, mock_asyncsleepiq, mock_bed: MagicMock
+) -> None:
+    """The pause mode and the sleep data follow the same rule."""
+    entry = await setup_platform(hass, ["switch", "sensor"])
+    data = entry.runtime_data
+    mock_bed.fetch_pause_mode.side_effect = SleepIQTimeoutException("slow")
+    mock_bed.sleepers[0].fetch_sleep_data.side_effect = SleepIQTimeoutException("slow")
+
+    for coordinator in (data.pause_coordinator, data.sleep_data_coordinator):
+        seen = []
+        for _ in range(3):
+            await coordinator.async_refresh()
+            seen.append(coordinator.last_update_success)
+        assert seen == [True, True, False]
 
 
 async def test_a_bed_without_the_massage_board_gets_no_massage_entities(
@@ -264,6 +371,33 @@ async def test_the_beds_already_set_up_keep_the_objects_their_entities_read(
     async_fire_time_changed(hass, utcnow() + 2 * UPDATE_INTERVAL)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(IN_BED_L).state == STATE_OFF
+
+
+async def test_a_timeout_while_the_account_is_re_read_keeps_the_beds(
+    hass: HomeAssistant,
+    account: dict[str, MagicMock],
+    second_bed: MagicMock,
+    mock_bed: MagicMock,
+    mock_asyncsleepiq,
+) -> None:
+    """init_beds() empties the client's beds first; the old ones come back."""
+    await setup_platform(hass, ["binary_sensor"])
+    init_beds = mock_asyncsleepiq.init_beds.side_effect
+
+    def _time_out_half_way() -> None:
+        mock_asyncsleepiq.beds = {BED_ID: make_bed()}
+        raise SleepIQTimeoutException("slow")
+
+    mock_asyncsleepiq.init_beds.side_effect = _time_out_half_way
+    account[BED_2_ID] = second_bed
+    await poll(hass, 1)
+    assert mock_asyncsleepiq.beds == {BED_ID: mock_bed}
+    assert hass.states.get(IN_BED_L).state == STATE_ON
+
+    mock_asyncsleepiq.init_beds.side_effect = init_beds
+    await poll(hass, 2)
+    assert mock_asyncsleepiq.beds == {BED_ID: mock_bed, BED_2_ID: second_bed}
+    assert hass.states.get(IN_BED_L_2) is not None
 
 
 async def test_a_bed_removed_from_the_account_loses_its_device(

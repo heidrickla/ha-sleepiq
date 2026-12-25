@@ -144,7 +144,9 @@ rules:
   entity-unavailable:
     status: done
     comment: |
-      Coordinator entities go unavailable when their poll fails. The massage
+      Coordinator entities go unavailable when their poll fails, or on the
+      third timeout in a row: the cloud times out now and then and answers
+      the next poll, and the last good data stands in until then. The massage
       GET runs in the same gather as bed and foundation status, so a failure
       of that endpoint alone also marks the status entities unavailable; the
       whole read comes from one account session and fails together in
@@ -153,8 +155,8 @@ rules:
   log-when-unavailable:
     status: done
     comment: |
-      DataUpdateCoordinator logs once when a poll first fails and once when it
-      recovers. A rejected re-login during a poll raises ConfigEntryAuthFailed
+      DataUpdateCoordinator logs once when the entities go unavailable and
+      once when a poll recovers. A rejected re-login during a poll raises ConfigEntryAuthFailed
       and starts reauth rather than logging a traceback every 60 seconds.
   parallel-updates:
     status: done

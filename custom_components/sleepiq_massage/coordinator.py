@@ -30,6 +30,9 @@ UPDATE_INTERVAL = timedelta(seconds=60)
 LONGER_UPDATE_INTERVAL = timedelta(minutes=5)
 SLEEP_DATA_UPDATE_INTERVAL = timedelta(hours=1)  # Sleep data doesn't change frequently
 
+# Polls in a row that may time out before the entities go unavailable.
+TOLERATED_TIMEOUTS = 2
+
 type SleepIQConfigEntry = ConfigEntry[SleepIQData]
 
 # Longest first line of a library message carried into an error.
@@ -53,34 +56,78 @@ def library_error_text(err: Exception) -> str:
 
 
 async def _gather(tasks: list[Coroutine[Any, Any, None]]) -> None:
-    """Run the fetches together and turn library failures into coordinator ones.
+    """Run the fetches together and raise the failure that says most.
 
-    The library re-logs in on a 401 and raises SleepIQLoginException when the
-    stored password no longer works. Left uncaught that logs a traceback every
-    poll; raised as ConfigEntryAuthFailed it starts the reauth flow instead.
+    A rejected login outranks everything and a timeout ranks last, so a slow
+    endpoint cannot hide what another one answered in the same poll.
     """
-    try:
-        await asyncio.gather(*tasks)
-    except SleepIQLoginException:
-        raise ConfigEntryAuthFailed(
-            translation_domain=DOMAIN, translation_key="invalid_auth"
-        ) from None
-    except SleepIQTimeoutException:
-        raise UpdateFailed(
-            translation_domain=DOMAIN, translation_key="update_timeout"
-        ) from None
-    except SleepIQAPIException as err:
-        raise UpdateFailed(
-            translation_domain=DOMAIN,
-            translation_key="update_failed",
-            translation_placeholders={"error": library_error_text(err)},
-        ) from None
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    failures = [result for result in results if isinstance(result, BaseException)]
+    if failures:
+        raise min(failures, key=_failure_rank)
 
 
-class SleepIQDataUpdateCoordinator(DataUpdateCoordinator[None]):
-    """SleepIQ data update coordinator."""
+def _failure_rank(err: BaseException) -> int:
+    """Order the failures of one poll, the one to report first."""
+    if isinstance(err, SleepIQLoginException):
+        return 0
+    return 2 if isinstance(err, SleepIQTimeoutException) else 1
+
+
+class _SleepIQCoordinator(DataUpdateCoordinator[None]):
+    """What the SleepIQ coordinators share: how a failed poll is treated.
+
+    The cloud now and then takes longer than the library waits and answers the
+    next poll. The objects entities read still hold the last good data, so a
+    few timeouts in a row pass as polls with no news. Every other failure
+    counts at once.
+    """
 
     config_entry: SleepIQConfigEntry
+
+    # Timeouts the last good data may still stand in for. Only a good poll
+    # grants them, so setup and an outage already reported get none.
+    _timeouts_left = 0
+
+    async def _async_fetch(self) -> None:
+        """Read this coordinator's part of the account."""
+        raise NotImplementedError
+
+    @override
+    async def _async_update_data(self) -> None:
+        """Poll, and turn library failures into coordinator ones.
+
+        The library re-logs in on a 401 and raises SleepIQLoginException when
+        the stored password no longer works. Left uncaught that logs a
+        traceback every poll; raised as ConfigEntryAuthFailed it starts the
+        reauth flow instead.
+        """
+        timeouts_left, self._timeouts_left = self._timeouts_left, 0
+        try:
+            await self._async_fetch()
+        except SleepIQLoginException:
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="invalid_auth"
+            ) from None
+        except SleepIQTimeoutException:
+            if not timeouts_left:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="update_timeout"
+                ) from None
+            self._timeouts_left = timeouts_left - 1
+            _LOGGER.debug("SleepIQ timed out, keeping the last data")
+        except SleepIQAPIException as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": library_error_text(err)},
+            ) from None
+        else:
+            self._timeouts_left = TOLERATED_TIMEOUTS
+
+
+class SleepIQDataUpdateCoordinator(_SleepIQCoordinator):
+    """SleepIQ data update coordinator."""
 
     def __init__(
         self,
@@ -116,16 +163,20 @@ class SleepIQDataUpdateCoordinator(DataUpdateCoordinator[None]):
             return
 
         _LOGGER.debug("Bed list changed, re-reading the account")
-        await self.client.init_beds()
-
         # init_beds() builds a new object for every bed, including the ones
         # already set up, whose entities hold the old objects and would then
         # read a copy nothing updates any more. Keep those and take only the
-        # beds that are new to the account.
-        self.client.beds = {
-            bed_id: previous_beds.get(bed_id, bed)
-            for bed_id, bed in self.client.beds.items()
-        }
+        # beds that are new to the account. It empties the client's beds before
+        # it refills them, so one that fails part way puts the old ones back.
+        beds = previous_beds
+        try:
+            await self.client.init_beds()
+            beds = {
+                bed_id: previous_beds.get(bed_id, bed)
+                for bed_id, bed in self.client.beds.items()
+            }
+        finally:
+            self.client.beds = beds
 
         registry = dr.async_get(self.hass)
         for bed_id in set(previous_beds) - set(self.client.beds):
@@ -150,8 +201,8 @@ class SleepIQDataUpdateCoordinator(DataUpdateCoordinator[None]):
         )
 
     @override
-    async def _async_update_data(self) -> None:
-        await _gather([self._async_follow_the_account()])
+    async def _async_fetch(self) -> None:
+        await self._async_follow_the_account()
 
         tasks: list[Coroutine[Any, Any, None]] = [self.client.fetch_bed_statuses()]
         tasks.extend(
@@ -167,10 +218,8 @@ class SleepIQDataUpdateCoordinator(DataUpdateCoordinator[None]):
         await _gather(tasks)
 
 
-class SleepIQPauseUpdateCoordinator(DataUpdateCoordinator[None]):
+class SleepIQPauseUpdateCoordinator(_SleepIQCoordinator):
     """SleepIQ pause update coordinator."""
-
-    config_entry: SleepIQConfigEntry
 
     def __init__(
         self,
@@ -189,14 +238,12 @@ class SleepIQPauseUpdateCoordinator(DataUpdateCoordinator[None]):
         self.client = client
 
     @override
-    async def _async_update_data(self) -> None:
+    async def _async_fetch(self) -> None:
         await _gather([bed.fetch_pause_mode() for bed in self.client.beds.values()])
 
 
-class SleepIQSleepDataCoordinator(DataUpdateCoordinator[None]):
+class SleepIQSleepDataCoordinator(_SleepIQCoordinator):
     """SleepIQ sleep health data coordinator."""
-
-    config_entry: SleepIQConfigEntry
 
     def __init__(
         self,
@@ -215,7 +262,7 @@ class SleepIQSleepDataCoordinator(DataUpdateCoordinator[None]):
         self.client = client
 
     @override
-    async def _async_update_data(self) -> None:
+    async def _async_fetch(self) -> None:
         """Fetch sleep health data from API via asyncsleepiq library."""
         await _gather(
             [

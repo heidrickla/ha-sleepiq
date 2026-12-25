@@ -64,5 +64,5 @@ Writes use the app's partial-payload dialect rather than the library's all-five-
 ### Other limitations
 
 - This is a copy of core's `sleepiq`. When Home Assistant updates its copy, this one does not follow until it is resynced (see below).
-- One failed read of any endpoint marks every entity of that poll unavailable until the next successful one.
+- One read the cloud refuses marks every entity of that poll unavailable until the next successful one. A read that times out does so on the third poll in a row; until then the entities keep their last values.
 - A bed is followed by the account's list, not by anything the bed itself announces, so a bed that the cloud stops listing while it is still yours, during an outage that answers with a short list rather than an error, would be removed. An empty list is ignored, a short one is not.

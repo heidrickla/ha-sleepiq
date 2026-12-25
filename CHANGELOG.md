@@ -2,6 +2,14 @@
 
 Newest first, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A poll the SleepIQ cloud is too slow to answer no longer makes the bed's entities unavailable. They keep their last values through two timed-out polls in a row and go unavailable on the third, with one log line then and one on recovery. A rejected password and an error the cloud returns still count at once.
+- A rejected password is reported when another read of the same poll times out first.
+- A timeout while the account's beds are read again, after one was added or removed, no longer leaves the existing entities on objects that stop updating.
+
 ## [0.2.5] - 2026-12-03
 
 ### Changed
