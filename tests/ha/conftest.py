@@ -18,6 +18,7 @@ the account's bed list and the massage endpoint.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Generator
 from copy import deepcopy
 from typing import Any
@@ -87,6 +88,18 @@ MASSAGE_PAYLOAD: dict[str, Any] = {
 
 ADJUSTMENT_URL = f"bed/{BED_ID}/foundation/adjustment"
 MASSAGE_URL = f"bed/{BED_ID}/foundation/massage"
+
+
+@pytest.fixture(autouse=True)
+async def enable_event_loop_debug() -> None:
+    """The plugin's loop checks without the call stack every future would record.
+
+    set_debug switches on the checks for callbacks on the wrong thread. get_debug is
+    what each new future and task asks before it walks the stack, a third of a run.
+    """
+    loop = asyncio.get_running_loop()
+    loop.set_debug(True)
+    loop.get_debug = lambda: False  # type: ignore[method-assign]
 
 
 @pytest.fixture(autouse=True)
