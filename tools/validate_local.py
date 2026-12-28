@@ -403,7 +403,7 @@ def missing_evidence(manifest: dict[str, Any]) -> dict[str, str]:
     )
     want(
         "test-coverage",
-        "--cov-fail-under=95" in tests_workflow,
+        re.search(r"coverage report .*--fail-under=95\b", tests_workflow) is not None,
         "the Tests workflow does not gate coverage at 95%",
     )
     want(

@@ -30,9 +30,11 @@ jobs:
         # Pinned deliberately. An unpinned linter makes CI non-reproducible:
         # this job passed locally and failed in CI purely because pip fetched a
         # newer ruff whose default rules differed from the local install.
+        # PyYAML 6.0.2 has no wheel for Python 3.14 and was compiled on every run. The runner's own pip
+        # fills the venv, so none is installed into it first.
         run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "ruff==0.15.21" "PyYAML==6.0.2"
+          python -m venv --without-pip "$RUNNER_TEMP/venv"
+          python -m pip --python "$RUNNER_TEMP/venv/bin/python" install --quiet "ruff==0.15.21" "PyYAML==6.0.3"
           "$RUNNER_TEMP/venv/bin/python" -m ruff --version
 
       - name: Ruff

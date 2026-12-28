@@ -55,20 +55,15 @@ jobs:
             "mypy==1.18.2" "ruff==0.15.21" \
             "asyncsleepiq==1.7.1" \
             "pytest-homeassistant-custom-component==0.13.357"
-      - run: .venv/bin/ruff check .
-      - run: .venv/bin/ruff format --check .
+      # Side by side on the runner's four processors. Each check runs to its end and prints its
+      # output, and any that fails fails the step.
+      #
       # Two suites, one coverage total. The pure massage suite runs without
-      # the Home Assistant plugin; the Home Assistant layer appends to its
-      # data, and the gate is checked once, over both. Neither run passes -q:
+      # the Home Assistant plugin; the Home Assistant layer measures into a
+      # file of its own, and the gate is checked once, over both. Neither run passes -q:
       # the summary line is the evidence a CI log is read for. pytest is run as
       # a module so pyproject's `-p tests.winposix` resolves; that plugin only
       # does anything on Windows.
-      - run: .venv/bin/python -m pytest tests/test_massage.py -p no:homeassistant
-          --cov=custom_components/sleepiq_massage --cov-report=
-      - run: .venv/bin/python -m pytest tests/ha
-          --cov=custom_components/sleepiq_massage --cov-append
-          --cov-report=term-missing --cov-fail-under=95
-      - run: .venv/bin/python -m mypy custom_components/sleepiq_massage
       # No HA_DEV_HOST_NAMES here, from a secret or otherwise. An undefined
       # secret expands to the empty string, which is the same as omitting the
       # variable while reading as coverage. A defined one would put the name
@@ -84,4 +79,38 @@ jobs:
       # The object-database pass here reads the objects this checkout's refs
       # reach. An object no ref reaches is not fetched, so the orphan case
       # that pass exists for is caught in a clone of the forge and not here.
-      - run: .venv/bin/python tools/validate_local.py
+      - name: Lint, both suites, types and the validator
+        run: |
+          out="$RUNNER_TEMP/checks"
+          mkdir -p "$out"
+          names=() pids=()
+          check() {
+            local name=$1
+            shift
+            "$@" > "$out/$name.log" 2>&1 &
+            names+=("$name")
+            pids+=($!)
+          }
+          py=.venv/bin/python
+          check ruff sh -c '.venv/bin/ruff check . && .venv/bin/ruff format --check .'
+          check pure env COVERAGE_FILE="$RUNNER_TEMP/coverage.pure" $py -m pytest tests/test_massage.py \
+            -p no:homeassistant -p no:cacheprovider --cov=custom_components/sleepiq_massage --cov-report=
+          check home-assistant env COVERAGE_FILE="$RUNNER_TEMP/coverage.ha" $py -m pytest tests/ha -n 2 --dist worksteal \
+            --cov=custom_components/sleepiq_massage --cov-report=
+          check mypy $py -m mypy custom_components/sleepiq_massage
+          check validator $py tools/validate_local.py
+          failed=
+          for i in "${!pids[@]}"; do
+            if wait "${pids[$i]}"; then state=passed; else state=FAILED; failed=1; fi
+            echo "=== ${names[$i]} $state"
+            cat "$out/${names[$i]}.log"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::a check failed; its output is under FAILED above"
+            exit 1
+          fi
+      # combine refuses a missing or empty data file.
+      - name: Coverage of both suites
+        run: |
+          .venv/bin/python -m coverage combine --data-file="$RUNNER_TEMP/coverage" "$RUNNER_TEMP/coverage.pure" "$RUNNER_TEMP/coverage.ha"
+          .venv/bin/python -m coverage report --data-file="$RUNNER_TEMP/coverage" --show-missing --fail-under=95
